@@ -16,7 +16,8 @@ export const wagmiAdapter = new WagmiAdapter({
   transports: {
     [mainnet.id]: fallback([
       ...(ALCHEMY_RPC_URL ? [http(ALCHEMY_RPC_URL)] : []),
-      http("https://eth.llamarpc.com"),
+      http("https://ethereum-rpc.publicnode.com"),
+      http("https://eth.drpc.org"),
     ]),
   },
 });
