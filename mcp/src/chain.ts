@@ -31,28 +31,42 @@ import {
 } from "./config.ts";
 import { EVM_CHAINS, evmCoinType } from "./records.ts";
 
-// Keyed endpoint first: public RPCs rate-limit Cloudflare's shared egress IPs.
+/** Behind our keyed RPCs, for when one is over quota or down. Checked with a real eth_call 2026-12-25. */
+const MAINNET_BACKUP_RPCS = ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org", "https://gateway.tenderly.co/public/mainnet"];
+const BASE_BACKUP_RPCS = ["https://base-rpc.publicnode.com", "https://mainnet.base.org", "https://base.gateway.tenderly.co"];
+
+/**
+ * viem sleeps for as long as a Retry-After header says, with no upper limit, and some public
+ * RPCs ask for ~1000 seconds. Dropping a long one leaves viem's own short backoff.
+ */
+export const rpcFetch: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init);
+  const after = res.headers.get("retry-after");
+  if (!after || Number(after) <= 1) return res;
+  const headers = new Headers(res.headers);
+  headers.delete("retry-after");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+};
+
+/**
+ * Keyed endpoint first: public RPCs rate-limit Cloudflare's shared egress IPs. No retries per
+ * URL, because the next one is the retry; fallback() still goes round the whole list again.
+ */
+const rpcs = (own: string | undefined, backups: string[]) =>
+  fallback([...(own ? [own] : []), ...backups].map((u) => http(u, { retryCount: 0, timeout: 5_000, fetchFn: rpcFetch })));
+
 export function mainnetClient(env: Env): PublicClient {
   return createPublicClient({
     chain: mainnet,
-    transport: fallback([
-      ...(env.MAINNET_RPC_URL ? [http(env.MAINNET_RPC_URL)] : []),
-      http("https://gateway.tenderly.co/public/mainnet"),
-      http("https://eth.api.onfinality.io/public"),
-    ]),
-    batch: { multicall: true },
+    transport: rpcs(env.MAINNET_RPC_URL, MAINNET_BACKUP_RPCS),
+    // One name lookup is ~30 reads. viem's default batch (1 kB) split them into a burst of
+    // requests that public RPCs throttled, and records came back missing.
+    batch: { multicall: { batchSize: 32_768 } },
   }) as PublicClient;
 }
 
 export function baseClient(env: Env): PublicClient {
-  return createPublicClient({
-    chain: base,
-    transport: fallback([
-      ...(env.BASE_RPC_URL ? [http(env.BASE_RPC_URL)] : []),
-      http("https://mainnet.base.org"),
-      http("https://base.gateway.tenderly.co"),
-    ]),
-  }) as PublicClient;
+  return createPublicClient({ chain: base, transport: rpcs(env.BASE_RPC_URL, BASE_BACKUP_RPCS) }) as PublicClient;
 }
 
 /** "mybot", "mybot.ai-bot.eth" or "MyBot.ai-bot.eth" -> normalized full name + label (label only for Bot Names). */
