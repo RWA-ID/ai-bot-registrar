@@ -51,9 +51,16 @@ export const rpcFetch: typeof fetch = async (input, init) => {
 /**
  * Keyed endpoint first: public RPCs rate-limit Cloudflare's shared egress IPs. No retries per
  * URL, because the next one is the retry; fallback() still goes round the whole list again.
+ *
+ * Short wait while another is left to ask: from Workers, PublicNode stalls for 3-5 s on about
+ * half of lookups (2026-12-25) and otherwise answers in well under a second.
  */
 const rpcs = (own: string | undefined, backups: string[]) =>
-  fallback([...(own ? [own] : []), ...backups].map((u) => http(u, { retryCount: 0, timeout: 5_000, fetchFn: rpcFetch })));
+  fallback(
+    [...(own ? [own] : []), ...backups].map((u, i, all) =>
+      http(u, { retryCount: 0, timeout: i < all.length - 1 ? 1_500 : 8_000, fetchFn: rpcFetch }),
+    ),
+  );
 
 export function mainnetClient(env: Env): PublicClient {
   return createPublicClient({
